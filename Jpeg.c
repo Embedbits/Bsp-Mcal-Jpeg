@@ -124,6 +124,7 @@ typedef struct
     jpeg_Size_t                    InIdx;                   /**< Count of the bytes of the input buffer moved       */
     jpeg_FunctionState_t           InPending;               /**< An input buffer is being served                    */
     jpeg_FunctionState_t           InPaused;                /**< The input stream is paused                         */
+    jpeg_FunctionState_t           EoiTail;                 /**< Zero word due behind the EOI marker (decoder)      */
     jpeg_Data_t                  * OutData;                 /**< Output buffer                                      */
     jpeg_Size_t                    OutSize;                 /**< Size of the output buffer                          */
     jpeg_Size_t                    OutIdx;                  /**< Count of the bytes in the output buffer            */
@@ -175,6 +176,8 @@ static void                Jpeg_Put_OutputWord     ( uint32_t dataWord );
 static void                Jpeg_Service            ( void );
 static void                Jpeg_Service_Dma        ( void );
 static void                Jpeg_Feed               ( void );
+static jpeg_FunctionState_t Jpeg_Ends_WithEoi      ( void );
+static void                Jpeg_Feed_EoiTail       ( void );
 static void                Jpeg_Drain              ( void );
 static void                Jpeg_Check_End          ( void );
 static void                Jpeg_Complete_Job       ( void );
@@ -389,10 +392,10 @@ _Static_assert( ( JPEG_DHT_AC1_OFFSET + JPEG_HUFFMAN_LENGTH_CNT + JPEG_HUFFMAN_A
 #define JPEG_DMA_PLACEHOLDER_SIZE        ( 4u )
 
 /** Gpdma errors which end the job */
-#define JPEG_DMA_ERROR_MASK              ( GPDMA_ERROR_TRANSFER      | \
-                                           GPDMA_ERROR_CONFIG_UPDATE | \
-                                           GPDMA_ERROR_CONFIG_ERROR  | \
-                                           GPDMA_ERROR_TRIG_OVERRUN    )
+#define JPEG_DMA_ERROR_MASK              ( (gpdma_ErrorMaskId_t)( (uint32_t)GPDMA_ERROR_TRANSFER      | \
+                                                                  (uint32_t)GPDMA_ERROR_CONFIG_UPDATE | \
+                                                                  (uint32_t)GPDMA_ERROR_CONFIG_ERROR  | \
+                                                                  (uint32_t)GPDMA_ERROR_TRIG_OVERRUN    ) )
 
 /** Prefix of every marker of a JPEG stream */
 #define JPEG_MARKER_PREFIX               ( 0xFFu )
@@ -619,7 +622,7 @@ jpeg_ModuleVersion_t Jpeg_Get_ModuleVersion( void )
  * stream at low priority (DMA mode only), the sample tables, the header generation on, interrupt priority 0, no
  * callback.
  *
- * \param jpegConfig [out]: Pointer to store default configuration. Must not be NULL.
+ * \param jpegConfig [out]: Pointer to store default configuration. Must not be JPEG_NULL_PTR.
  *
  * \return Function processing state. Returns \ref JPEG_REQUEST_OK if request
  *         was processed without problems. Otherwise returns \ref JPEG_REQUEST_ERROR.
@@ -674,7 +677,7 @@ jpeg_RequestState_t Jpeg_Get_DefaultConfig( jpeg_Config_t * const jpegConfig )
  *        and, in DMA mode, the Gpdma controller, the two different channels and the priority shall be valid;
  *        otherwise \ref JPEG_REQUEST_ERROR and nothing changes.
  *
- * \param jpegConfig [in]: Pointer to Jpeg configuration, see \ref jpeg_Config_t. Must not be NULL.
+ * \param jpegConfig [in]: Pointer to Jpeg configuration, see \ref jpeg_Config_t. Must not be JPEG_NULL_PTR.
  *
  * \return Function processing state. Returns \ref JPEG_REQUEST_OK if request
  *         was processed without problems. Otherwise returns \ref JPEG_REQUEST_ERROR.
@@ -825,7 +828,7 @@ void Jpeg_Task( void )
  *        or \ref JPEG_QUALITY_MODULE) and the tables the color space needs are available; otherwise
  *        \ref JPEG_REQUEST_ERROR and no register is written.
  *
- * \param imageConfig [in]: Image to encode. Must not be NULL.
+ * \param imageConfig [in]: Image to encode. Must not be JPEG_NULL_PTR.
  *
  * \return Function processing state. Returns \ref JPEG_REQUEST_OK if request
  *         was processed without problems. Otherwise returns \ref JPEG_REQUEST_ERROR.
@@ -1069,7 +1072,7 @@ jpeg_RequestState_t Jpeg_Set_Resume( jpeg_Stream_t stream )
 /**
  * \brief Returns the state of the codec.
  *
- * \param jpegState [out]: Pointer to store the state. Must not be NULL.
+ * \param jpegState [out]: Pointer to store the state. Must not be JPEG_NULL_PTR.
  *
  * \return Function processing state. Returns \ref JPEG_REQUEST_OK if request
  *         was processed without problems. Otherwise returns \ref JPEG_REQUEST_ERROR.
@@ -1104,11 +1107,15 @@ jpeg_RequestState_t Jpeg_Get_State( jpeg_State_t * const jpegState )
  * The buffer is served in the background (see the transfer modes); when it is consumed the input needed callback
  * is called. Only one buffer is served at a time.
  *
- * \pre   A job runs, no input buffer is waiting, \p buffer is not NULL and \p size is at least 1. In DMA mode the
- *        buffer is aligned to 4 bytes and its size is a multiple of 4 bytes up to 65532 bytes (and, with the data
+ * \pre   A job runs, no input buffer is waiting, \p buffer is not JPEG_NULL_PTR and \p size is at least 1. In DMA mode
+ *        the buffer is aligned to 4 bytes and its size is a multiple of 4 bytes up to 65532 bytes (and, with the data
  *        cache enabled, aligned to 16 bytes). Otherwise \ref JPEG_REQUEST_ERROR.
  *
- * \param buffer [in]: Input data. Must not be NULL.
+ * \note  Decoder: the codec ends the conversion only when data follow the EOI marker. When a buffer ends with the
+ *        marker on a word boundary, the module writes one zero word behind it by itself (see Jpeg_Feed_EoiTail and
+ *        the README), so the exact length of a file can be passed.
+ *
+ * \param buffer [in]: Input data. Must not be JPEG_NULL_PTR.
  * \param size   [in]: Count of the bytes of the buffer. A size which is not a multiple of 4 bytes ends the stream
  *                     (the last word is padded with zeros).
  *
@@ -1148,11 +1155,11 @@ jpeg_RequestState_t Jpeg_Set_InputBuffer( const jpeg_Data_t * const buffer, jpeg
  * called, the last buffer of a job is reported with the count of its valid bytes. Only one buffer is served at a
  * time.
  *
- * \pre   A job runs, no output buffer is waiting, \p buffer is not NULL and \p size is a multiple of 4 bytes, at
- *        least 4. In DMA mode the buffer is aligned to 4 bytes and its size is up to 65532 bytes (and, with the
+ * \pre   A job runs, no output buffer is waiting, \p buffer is not JPEG_NULL_PTR and \p size is a multiple of 4 bytes,
+ *        at least 4. In DMA mode the buffer is aligned to 4 bytes and its size is up to 65532 bytes (and, with the
  *        data cache enabled, aligned to 16 bytes and the size a multiple of 16). Otherwise \ref JPEG_REQUEST_ERROR.
  *
- * \param buffer [out]: Output data. Must not be NULL.
+ * \param buffer [out]: Output data. Must not be JPEG_NULL_PTR.
  * \param size   [in]:  Count of the bytes of the buffer.
  *
  * \return Function processing state. Returns \ref JPEG_REQUEST_OK if request
@@ -1189,7 +1196,7 @@ jpeg_RequestState_t Jpeg_Set_OutputBuffer( jpeg_Data_t * const buffer, jpeg_Size
  * \brief Returns the count of the bytes the current or the last job produced (the output stream), including the
  *        bytes of the buffer being filled.
  *
- * \param length [out]: Pointer to store the count. Must not be NULL.
+ * \param length [out]: Pointer to store the count. Must not be JPEG_NULL_PTR.
  *
  * \return Function processing state. Returns \ref JPEG_REQUEST_OK if request
  *         was processed without problems. Otherwise returns \ref JPEG_REQUEST_ERROR.
@@ -1221,7 +1228,7 @@ jpeg_RequestState_t Jpeg_Get_OutputLength( jpeg_Size_t * const length )
 /**
  * \brief Returns the parameters of the image of the current or of the last job.
  *
- * \param imageInfo [out]: Pointer to store the parameters. Must not be NULL.
+ * \param imageInfo [out]: Pointer to store the parameters. Must not be JPEG_NULL_PTR.
  *
  * \return Function processing state. Returns \ref JPEG_REQUEST_OK if the parameters are known. Otherwise returns
  *         \ref JPEG_REQUEST_ERROR (no job was started, the header of the decoder is not parsed yet).
@@ -1258,8 +1265,8 @@ jpeg_RequestState_t Jpeg_Get_ImageInfo( jpeg_ImageInfo_t * const imageInfo )
  * has 1 block (grayscale), 3 blocks (YCbCr 4:4:4 and RGB), 4 blocks (YCbCr 4:2:2 and CMYK) or 6 blocks (YCbCr
  * 4:2:0); the image is padded to whole MCUs.
  *
- * \param imageConfig [in]:  Image. Must not be NULL, see \ref Jpeg_Set_EncodeStart for the valid values.
- * \param rawSize     [out]: Pointer to store the size in bytes. Must not be NULL.
+ * \param imageConfig [in]:  Image. Must not be JPEG_NULL_PTR, see \ref Jpeg_Set_EncodeStart for the valid values.
+ * \param rawSize     [out]: Pointer to store the size in bytes. Must not be JPEG_NULL_PTR.
  *
  * \return Function processing state. Returns \ref JPEG_REQUEST_OK if request
  *         was processed without problems. Otherwise returns \ref JPEG_REQUEST_ERROR (the module is not initialized,
@@ -1338,7 +1345,7 @@ jpeg_RequestState_t Jpeg_Set_Quality( jpeg_Quality_t quality )
 /**
  * \brief Returns the quality factor of the module.
  *
- * \param quality [out]: Pointer to store the quality factor. Must not be NULL.
+ * \param quality [out]: Pointer to store the quality factor. Must not be JPEG_NULL_PTR.
  *
  * \return Function processing state. Returns \ref JPEG_REQUEST_OK if request
  *         was processed without problems. Otherwise returns \ref JPEG_REQUEST_ERROR.
@@ -1371,7 +1378,7 @@ jpeg_RequestState_t Jpeg_Get_Quality( jpeg_Quality_t * const quality )
  * \brief Sets a quantization table used by the next encoder jobs (while no job runs).
  *
  * \param tableId [in]: Quantization table.
- * \param table   [in]: The 64 coefficients (1 to 255) in the row order of the 8 x 8 block. Must not be NULL.
+ * \param table   [in]: The 64 coefficients (1 to 255) in the row order of the 8 x 8 block. Must not be JPEG_NULL_PTR.
  *
  * \return Function processing state. Returns \ref JPEG_REQUEST_OK if request
  *         was processed without problems. Otherwise returns \ref JPEG_REQUEST_ERROR.
@@ -1410,7 +1417,7 @@ jpeg_RequestState_t Jpeg_Set_QuantizationTable( jpeg_QuantId_t tableId, const jp
  * \brief Sets a Huffman table used by the next encoder jobs (while no job runs).
  *
  * \param tableId [in]: Huffman table.
- * \param table   [in]: The code counts and the symbols of the DHT segment. Must not be NULL, see
+ * \param table   [in]: The code counts and the symbols of the DHT segment. Must not be JPEG_NULL_PTR, see
  *                      \ref jpeg_HuffmanTable_t for the valid values.
  *
  * \return Function processing state. Returns \ref JPEG_REQUEST_OK if request
@@ -1521,7 +1528,7 @@ jpeg_RequestState_t Jpeg_Set_IrqPriority( jpeg_IrqPrio_t irqPrio )
 /**
  * \brief Returns the priority of the JPEG interrupt (interrupt and DMA mode).
  *
- * \param irqPrio [out]: Pointer to store the priority. Must not be NULL.
+ * \param irqPrio [out]: Pointer to store the priority. Must not be JPEG_NULL_PTR.
  *
  * \return Function processing state. Returns \ref JPEG_REQUEST_OK if request
  *         was processed without problems. Otherwise returns \ref JPEG_REQUEST_ERROR.
@@ -1736,7 +1743,7 @@ static jpeg_RequestState_t Jpeg_Check_HuffmanTable( jpeg_HuffmanId_t tableId, co
  *
  * \param colorSpace  [in]:  Color space.
  * \param subsampling [in]:  Chroma subsampling (used by YCbCr only, the others have one block per component).
- * \param layout      [out]: Geometry to fill. Must not be NULL.
+ * \param layout      [out]: Geometry to fill. Must not be JPEG_NULL_PTR.
  */
 static void Jpeg_Get_Layout( jpeg_ColorSpace_t colorSpace,
                              jpeg_Subsampling_t subsampling,
@@ -1847,7 +1854,7 @@ static void Jpeg_Build_QuantWords( const jpeg_QuantTable_t * const table,
         for( uint32_t byteIdx = 0u; JPEG_QUANT_PER_WORD > byteIdx; byteIdx++ )
         {
             const uint32_t zigzagIdx = ( wordIdx * JPEG_QUANT_PER_WORD ) + byteIdx;
-            const uint32_t baseValue = table->Values[ jpeg_ZigzagOrder[ zigzagIdx ] ];
+            const uint32_t baseValue = table->Values[ Jpeg_Tables_Get_ZigzagOrder( zigzagIdx ) ];
             uint32_t       scaled    = ( ( baseValue * scale ) + JPEG_QUANT_ROUND ) / JPEG_QUANT_SCALE_DIV;
 
             if( JPEG_QUANT_VALUE_MIN > scaled )
@@ -2091,7 +2098,7 @@ static void Jpeg_Build_DhtWords( uint32_t * const wordList )
 
     for( uint32_t tableIdx = 0u; JPEG_HUFFMAN_CNT > tableIdx; tableIdx++ )
     {
-        const jpeg_HuffmanTable_t * table  = &jpeg_StdHuffmanTable[ tableIdx ];
+        const jpeg_HuffmanTable_t * table  = Jpeg_Tables_Get_StdHuffman( (jpeg_HuffmanId_t)tableIdx );
         const uint32_t              offset = jpeg_DhtOffsetLut[ tableIdx ];
 
         if( JPEG_FUNCTION_ACTIVE == jpeg_RuntimeData.HuffmanTableSet[ tableIdx ] )
@@ -2296,7 +2303,7 @@ static jpeg_RequestState_t Jpeg_Load_Tables( jpeg_ColorSpace_t colorSpace, jpeg_
 
     for( uint32_t idx = 0u; JPEG_HUFFMAN_CNT > idx; idx++ )
     {
-        const jpeg_HuffmanTable_t * table   = &jpeg_StdHuffmanTable[ idx ];
+        const jpeg_HuffmanTable_t * table   = Jpeg_Tables_Get_StdHuffman( (jpeg_HuffmanId_t)idx );
         uint32_t                    wordCnt = 0u;
 
         if( JPEG_FUNCTION_ACTIVE == jpeg_RuntimeData.HuffmanTableSet[ idx ] )
@@ -2417,6 +2424,7 @@ static void Jpeg_Reset_Stream( void )
     jpeg_RuntimeData.InIdx      = 0u;
     jpeg_RuntimeData.InPending  = JPEG_FUNCTION_INACTIVE;
     jpeg_RuntimeData.InPaused   = JPEG_FUNCTION_INACTIVE;
+    jpeg_RuntimeData.EoiTail    = JPEG_FUNCTION_INACTIVE;
     jpeg_RuntimeData.OutData    = JPEG_NULL_PTR;
     jpeg_RuntimeData.OutSize    = 0u;
     jpeg_RuntimeData.OutIdx     = 0u;
@@ -2469,6 +2477,12 @@ static void Jpeg_Update_Irq( void )
             ( JPEG_FUNCTION_ACTIVE   == jpeg_RuntimeData.InPending ) &&
             ( JPEG_FUNCTION_INACTIVE == jpeg_RuntimeData.InPaused  )    )
         {
+            irqBits |= JPEG_CR_IFNFIE;
+        }
+        else if( ( JPEG_FUNCTION_ACTIVE == jpeg_RuntimeData.EoiTail      ) &&
+                 ( JPEG_FUNCTION_ACTIVE == jpeg_RuntimeData.HeaderParsed )    )
+        {
+            /* The zero word behind the EOI marker is written by the interrupt (interrupt and DMA mode) */
             irqBits |= JPEG_CR_IFNFIE;
         }
         else
@@ -2599,13 +2613,13 @@ static void Jpeg_Load_StandardTables( void )
 {
     for( uint32_t idx = 0u; JPEG_QUANT_TABLE_CNT > idx; idx++ )
     {
-        jpeg_RuntimeData.QuantTable[ idx ]    = jpeg_StdQuantTable[ jpeg_StdQuantLut[ idx ] ];
+        jpeg_RuntimeData.QuantTable[ idx ]    = *Jpeg_Tables_Get_StdQuant( jpeg_StdQuantLut[ idx ] );
         jpeg_RuntimeData.QuantTableSet[ idx ] = JPEG_FUNCTION_ACTIVE;
     }
 
     for( uint32_t idx = 0u; JPEG_HUFFMAN_CNT > idx; idx++ )
     {
-        jpeg_RuntimeData.HuffmanTable[ idx ]    = jpeg_StdHuffmanTable[ idx ];
+        jpeg_RuntimeData.HuffmanTable[ idx ]    = *Jpeg_Tables_Get_StdHuffman( (jpeg_HuffmanId_t)idx );
         jpeg_RuntimeData.HuffmanTableSet[ idx ] = JPEG_FUNCTION_ACTIVE;
     }
 }
@@ -2614,7 +2628,7 @@ static void Jpeg_Load_StandardTables( void )
 /**
  * \brief Takes an input buffer: stores it, arms the Gpdma channel (DMA mode) and enables the interrupt.
  *
- * \param buffer [in]: Input data (not NULL).
+ * \param buffer [in]: Input data (not JPEG_NULL_PTR).
  * \param size   [in]: Count of the bytes (at least 1).
  *
  * \return Returns \ref JPEG_REQUEST_OK if the buffer is served. Otherwise returns \ref JPEG_REQUEST_ERROR.
@@ -2680,6 +2694,9 @@ static jpeg_RequestState_t Jpeg_Take_Input( const jpeg_Data_t * const buffer, jp
         jpeg_RuntimeData.InIdx     = 0u;
         jpeg_RuntimeData.InPending = JPEG_FUNCTION_ACTIVE;
 
+        /* The stream goes on: the end of the previous buffer was not the end of the stream */
+        jpeg_RuntimeData.EoiTail   = JPEG_FUNCTION_INACTIVE;
+
         if( JPEG_FUNCTION_INACTIVE == jpeg_RuntimeData.CpuServed )
         {
             jpeg_DmaArmedSize[ JPEG_DMA_STREAM_INPUT ] = size;
@@ -2729,7 +2746,7 @@ static jpeg_RequestState_t Jpeg_Take_Input( const jpeg_Data_t * const buffer, jp
 /**
  * \brief Takes an output buffer: stores it, arms the Gpdma channel (DMA mode) and enables the interrupt.
  *
- * \param buffer [out]: Output data (not NULL).
+ * \param buffer [out]: Output data (not JPEG_NULL_PTR).
  * \param size   [in]:  Count of the bytes (a multiple of 4, at least 4).
  *
  * \return Returns \ref JPEG_REQUEST_OK if the buffer is served. Otherwise returns \ref JPEG_REQUEST_ERROR.
@@ -2871,6 +2888,7 @@ static void Jpeg_Service( void )
 {
     Jpeg_Check_Header();
     Jpeg_Feed();
+    Jpeg_Feed_EoiTail();
     Jpeg_Drain();
     Jpeg_Check_End();
 }
@@ -2878,11 +2896,12 @@ static void Jpeg_Service( void )
 
 /**
  * \brief Serves the events of the DMA mode: the Gpdma channels move the data, the interrupt reports the parsed
- *        header and the end of the conversion.
+ *        header and the end of the conversion; the zero word behind the EOI marker is written by the CPU.
  */
 static void Jpeg_Service_Dma( void )
 {
     Jpeg_Check_Header();
+    Jpeg_Feed_EoiTail();
 
     const uint32_t eocFlag = Jpeg_Get_RegBit( JPEG_REG_SR, JPEG_SR_EOCF );
 
@@ -2939,6 +2958,7 @@ static void Jpeg_Feed( void )
         if( jpeg_RuntimeData.InSize <= jpeg_RuntimeData.InIdx )
         {
             jpeg_RuntimeData.InPending = JPEG_FUNCTION_INACTIVE;
+            jpeg_RuntimeData.EoiTail   = Jpeg_Ends_WithEoi();
 
             Jpeg_Update_Irq();
             Jpeg_Notify_InputNeeded();
@@ -2951,6 +2971,86 @@ static void Jpeg_Feed( void )
     else
     {
         /* No input buffer is waiting or the stream is paused */
+    }
+}
+
+
+/**
+ * \brief Tells whether the consumed input buffer of a decoder job ends with the EOI marker on a word boundary (the
+ *        size is a multiple of 4 and the last two bytes are FF D9).
+ *
+ * A buffer whose size is not a multiple of 4 ends the stream with a word padded with zeros, so data follow its
+ * marker already. The marker of a stream with a word size multiple always lies inside one buffer: every buffer
+ * before the last one is a multiple of 4 bytes, so the FF of a marker in the bytes 2 and 3 of a word belongs to the
+ * same buffer.
+ *
+ * \return \ref JPEG_FUNCTION_ACTIVE if one zero word has to follow the stream. Otherwise
+ *         \ref JPEG_FUNCTION_INACTIVE.
+ */
+static jpeg_FunctionState_t Jpeg_Ends_WithEoi( void )
+{
+    jpeg_FunctionState_t endsWithEoi = JPEG_FUNCTION_INACTIVE;
+    const jpeg_Size_t    size        = jpeg_RuntimeData.InSize;
+
+    if( ( JPEG_STATE_DECODING == jpeg_RuntimeData.State    ) &&
+        ( JPEG_MARKER_SIZE    <= size                      ) &&
+        ( 0u                  == ( size % JPEG_WORD_SIZE ) )    )
+    {
+        const uint32_t prefixByte = jpeg_RuntimeData.InData[ size - JPEG_MARKER_SIZE ];
+        const uint32_t markerByte = jpeg_RuntimeData.InData[ size - 1u ];
+
+        if( ( JPEG_MARKER_PREFIX == prefixByte ) &&
+            ( JPEG_MARKER_EOI    == markerByte )    )
+        {
+            endsWithEoi = JPEG_FUNCTION_ACTIVE;
+        }
+        else
+        {
+            /* The buffer does not end with the EOI marker */
+        }
+    }
+    else
+    {
+        /* An encoder job or a buffer that ends with a padded word */
+    }
+
+    return ( endsWithEoi );
+}
+
+
+/**
+ * \brief Writes one zero word into the input FIFO behind a decoder stream that ended with the EOI marker on a word
+ *        boundary.
+ *
+ * Why: the codec ends the decoding only when data follow the EOI marker in the input FIFO. A stream whose EOI
+ * marker ends on a word boundary (stream length a multiple of 4 bytes) is consumed completely, but the conversion
+ * never ends - the input FIFO keeps requesting data, the end of the conversion is never reported and the job stays
+ * running (measured on NUCLEO-H7A3ZI-Q with the same codec, a 4:2:0 stream of 760 bytes stalls after 68 of 768
+ * output bytes; any data behind the marker end it, AB#2425). The codec ignores the data behind the marker, so the
+ * module writes the zero word itself and the application can pass the exact length of a file.
+ *
+ * The word is written only when the header is parsed: behind the header the bytes FF D9 can only be the EOI marker
+ * (the entropy coded data stuff every FF with 00 or follow it with a restart marker), inside the header they could be
+ * the values of a table. A new input buffer cancels the word (the stream goes on).
+ */
+static void Jpeg_Feed_EoiTail( void )
+{
+    const uint32_t notFull = Jpeg_Get_RegBit( JPEG_REG_SR, JPEG_SR_IFNFF );
+
+    if( ( JPEG_FUNCTION_ACTIVE   == jpeg_RuntimeData.EoiTail      ) &&
+        ( JPEG_FUNCTION_INACTIVE == jpeg_RuntimeData.InPending    ) &&
+        ( JPEG_FUNCTION_ACTIVE   == jpeg_RuntimeData.HeaderParsed ) &&
+        ( JPEG_BITS_CLEAR        != notFull                       )    )
+    {
+        Jpeg_Reg_Write_Word( JPEG_BITS_CLEAR );
+
+        jpeg_RuntimeData.EoiTail = JPEG_FUNCTION_INACTIVE;
+
+        Jpeg_Update_Irq();
+    }
+    else
+    {
+        /* No zero word is due, the header is not parsed yet or the input FIFO is full */
     }
 }
 
@@ -3053,6 +3153,7 @@ static void Jpeg_Enter_Idle( void )
     jpeg_RuntimeData.State      = JPEG_STATE_IDLE;
     jpeg_RuntimeData.InPending  = JPEG_FUNCTION_INACTIVE;
     jpeg_RuntimeData.InPaused   = JPEG_FUNCTION_INACTIVE;
+    jpeg_RuntimeData.EoiTail    = JPEG_FUNCTION_INACTIVE;
     jpeg_RuntimeData.OutPending = JPEG_FUNCTION_INACTIVE;
     jpeg_RuntimeData.OutPaused  = JPEG_FUNCTION_INACTIVE;
     jpeg_RuntimeData.EocWait    = JPEG_FUNCTION_INACTIVE;
@@ -3339,7 +3440,7 @@ static jpeg_RequestState_t Jpeg_Dma_Init( void )
             dmaConfig.TransferCompleteIsr = Jpeg_Dma_OutputComplete;
             dmaConfig.HalfTransferIsr     = GPDMA_NULL_PTR;
             dmaConfig.ErrorIsr            = Jpeg_Dma_Error;
-            dmaConfig.ErrorMask           = (gpdma_ErrorMaskId_t)JPEG_DMA_ERROR_MASK;
+            dmaConfig.ErrorMask           = JPEG_DMA_ERROR_MASK;
 
             if( JPEG_DMA_STREAM_INPUT == stream )
             {
@@ -3553,7 +3654,7 @@ static jpeg_RequestState_t Jpeg_Dma_Arm( jpeg_DmaStream_t stream, uint32_t memor
  * \param stream     [in]:  Channel of the input stream or of the output stream.
  * \param memoryAddr [in]:  Address of the memory buffer.
  * \param byteCnt    [in]:  Count of the bytes of the buffer.
- * \param xferConfig [out]: Pointer to the transfer configuration to fill. Must not be NULL.
+ * \param xferConfig [out]: Pointer to the transfer configuration to fill. Must not be JPEG_NULL_PTR.
  */
 static void Jpeg_Dma_Get_XferConfig( jpeg_DmaStream_t stream,
                                      uint32_t memoryAddr,
@@ -3680,7 +3781,10 @@ static void Jpeg_Dma_InputComplete( void )
     {
         jpeg_RuntimeData.InPending = JPEG_FUNCTION_INACTIVE;
         jpeg_RuntimeData.InIdx     = jpeg_RuntimeData.InSize;
+        jpeg_RuntimeData.EoiTail   = Jpeg_Ends_WithEoi();
 
+        /* The zero word behind the EOI marker is written by the JPEG interrupt (Jpeg_Feed_EoiTail) */
+        Jpeg_Update_Irq();
         Jpeg_Notify_InputNeeded();
     }
     else
@@ -4124,7 +4228,7 @@ static jpeg_Quality_t Jpeg_Calc_Quality( void )
         {
             const uint32_t zigzagIdx = ( wordIdx * JPEG_QUANT_PER_WORD ) + byteIdx;
             const uint32_t quantVal  = ( quantWord >> ( JPEG_BYTE_BITS * byteIdx ) ) & JPEG_BYTE_MASK;
-            const uint32_t baseVal   = jpeg_StdQuantTable[ JPEG_STD_QUANT_LUM ].Values[ jpeg_ZigzagOrder[ zigzagIdx ] ];
+            const uint32_t baseVal   = Jpeg_Tables_Get_StdQuant( JPEG_STD_QUANT_LUM )->Values[ Jpeg_Tables_Get_ZigzagOrder( zigzagIdx ) ];
             const uint32_t scale     = ( quantVal * JPEG_QUANT_SCALE_DIV ) / baseVal;
 
             if( JPEG_QUANT_VALUE_MIN == quantVal )

@@ -228,6 +228,14 @@ STM32H5F devices in the reference material, so no device errata is taken into ac
 - A job that ends before its header was parsed ends with `JPEG_ERROR_STREAM`. The hardware reports no error for a damaged entropy coded
   segment; the application checks the count of the produced bytes against the raw size of the image.
 - A headerless stream cannot be decoded: the tables of the decoder (Huffman minimum, base and symbol memories) are produced by the header parser.
+- **End of the stream.** The codec ends the decoding only when data follow the EOI marker in the input FIFO. A stream which ends with
+  the EOI marker on a word boundary (stream length a multiple of 4 bytes) is consumed completely, but the conversion never ends (the
+  input FIFO keeps requesting data, no end of the conversion, the job stays running; measured on NUCLEO-H7A3ZI-Q with the same
+  codec, AB#2425). Therefore the module writes one zero word into the input FIFO behind an input buffer that ends with FF D9 on a
+  word boundary, as soon as the header is parsed (behind the header FF D9 can only be the EOI marker; inside the header it could
+  be the values of a table). The codec ignores the data behind the marker. A new input buffer cancels the word. The application
+  passes the exact length of a file. In the interrupt and the DMA mode the word is written by the JPEG interrupt (the input FIFO
+  not full interrupt is enabled for it). Not verified on STM32H5 hardware.
 
 ### Streams and transfer modes
 

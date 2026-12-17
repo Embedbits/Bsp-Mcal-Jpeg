@@ -56,15 +56,14 @@ typedef struct
 #define JPEG_REG_HUFFENC_TABLE_CNT       ( 4u )
 
 /* The registers JPEG_CONFR4 to JPEG_CONFR7 share the position and the width of the fields of a component */
-_Static_assert( ( JPEG_CONFR4_HSF_Pos == JPEG_CONFR7_HSF_Pos ) &&
-                ( JPEG_CONFR4_VSF_Pos == JPEG_CONFR7_VSF_Pos ) &&
-                ( JPEG_CONFR4_NB_Pos  == JPEG_CONFR7_NB_Pos  ) &&
-                ( JPEG_CONFR4_QT_Pos  == JPEG_CONFR7_QT_Pos  ) &&
-                ( JPEG_CONFR4_HA_Pos  == JPEG_CONFR7_HA_Pos  ) &&
-                ( JPEG_CONFR4_HD_Pos  == JPEG_CONFR7_HD_Pos  ) &&
-                ( JPEG_CONFR4_HSF_Pos == JPEG_CONFR5_HSF_Pos ) &&
-                ( JPEG_CONFR4_HSF_Pos == JPEG_CONFR6_HSF_Pos ),
-                "Jpeg_Reg: component configuration registers have different field positions." );
+_Static_assert( JPEG_CONFR4_HSF_Pos == JPEG_CONFR7_HSF_Pos, "Jpeg_Reg: position of HSF of CONFR7 differs." );
+_Static_assert( JPEG_CONFR4_VSF_Pos == JPEG_CONFR7_VSF_Pos, "Jpeg_Reg: position of VSF of CONFR7 differs." );
+_Static_assert( JPEG_CONFR4_NB_Pos  == JPEG_CONFR7_NB_Pos,  "Jpeg_Reg: position of NB of CONFR7 differs." );
+_Static_assert( JPEG_CONFR4_QT_Pos  == JPEG_CONFR7_QT_Pos,  "Jpeg_Reg: position of QT of CONFR7 differs." );
+_Static_assert( JPEG_CONFR4_HA_Pos  == JPEG_CONFR7_HA_Pos,  "Jpeg_Reg: position of HA of CONFR7 differs." );
+_Static_assert( JPEG_CONFR4_HD_Pos  == JPEG_CONFR7_HD_Pos,  "Jpeg_Reg: position of HD of CONFR7 differs." );
+_Static_assert( JPEG_CONFR4_HSF_Pos == JPEG_CONFR5_HSF_Pos, "Jpeg_Reg: position of HSF of CONFR5 differs." );
+_Static_assert( JPEG_CONFR4_HSF_Pos == JPEG_CONFR6_HSF_Pos, "Jpeg_Reg: position of HSF of CONFR6 differs." );
 
 /* =============================== MACROS =================================== */
 
@@ -327,7 +326,7 @@ jpeg_RequestState_t Jpeg_Reg_Reset_Codec( void )
 /**
  * \brief Writes the image configuration (JPEG_CONFR1 to JPEG_CONFR7). The codec has to be stopped.
  *
- * \param imageConfig [in]: Image configuration. Must not be NULL.
+ * \param imageConfig [in]: Image configuration. Must not be JPEG_NULL_PTR.
  */
 void Jpeg_Reg_Set_ImageConfig( const jpeg_RegImageConfig_t * const imageConfig )
 {
@@ -371,7 +370,7 @@ void Jpeg_Reg_Set_ImageConfig( const jpeg_RegImageConfig_t * const imageConfig )
 /**
  * \brief Reads the image configuration (JPEG_CONFR1 to JPEG_CONFR7), for example the one the header parser stored.
  *
- * \param imageConfig [out]: Image configuration to fill. Must not be NULL.
+ * \param imageConfig [out]: Image configuration to fill. Must not be JPEG_NULL_PTR.
  */
 void Jpeg_Reg_Get_ImageConfig( jpeg_RegImageConfig_t * const imageConfig )
 {
@@ -471,7 +470,7 @@ uint32_t Jpeg_Reg_Read_Word( void )
  * \brief Writes a quantization memory: 16 words of four coefficients each, in the zigzag order.
  *
  * \param tableId  [in]: Quantization table.
- * \param wordList [in]: The 16 words to write. Must not be NULL.
+ * \param wordList [in]: The 16 words to write. Must not be JPEG_NULL_PTR.
  */
 void Jpeg_Reg_Set_QuantWords( jpeg_QuantId_t tableId, const uint32_t * const wordList )
 {
@@ -520,7 +519,7 @@ uint32_t Jpeg_Reg_Get_QuantWord( jpeg_QuantId_t tableId, uint32_t wordIdx )
  * \brief Writes the first words of a Huffman encoder memory (two entries of the code length and the code per word).
  *
  * \param tableId  [in]: Huffman table.
- * \param wordList [in]: The words to write. Must not be NULL.
+ * \param wordList [in]: The words to write. Must not be JPEG_NULL_PTR.
  * \param wordCnt  [in]: Count of the words (at most the size of the memory of the table).
  */
 void Jpeg_Reg_Set_HuffEncWords( jpeg_HuffmanId_t tableId, const uint32_t * const wordList, uint32_t wordCnt )
@@ -550,7 +549,7 @@ void Jpeg_Reg_Set_HuffEncWords( jpeg_HuffmanId_t tableId, const uint32_t * const
 /**
  * \brief Writes the DHT memory: the tables of the header the encoder generates.
  *
- * \param wordList [in]: The 103 words to write. Must not be NULL.
+ * \param wordList [in]: The 103 words to write. Must not be JPEG_NULL_PTR.
  */
 void Jpeg_Reg_Set_DhtWords( const uint32_t * const wordList )
 {

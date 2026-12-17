@@ -145,6 +145,8 @@ static uint32_t             UtJpeg_CountEvents     ( void );
 static void                 UtJpeg_StartJob        ( void );
 static void                 UtJpeg_StartEncode     ( jpeg_XferMode_t xferMode );
 static void                 UtJpeg_StartDecode     ( jpeg_XferMode_t xferMode );
+static jpeg_Size_t          UtJpeg_Build_EoiStream ( jpeg_Data_t * const data, jpeg_Size_t size );
+static void                 UtJpeg_Serve_Input     ( jpeg_XferMode_t xferMode );
 static void                 UtJpeg_Preset_Header   ( uint32_t components, uint32_t horizontal, uint32_t vertical );
 static uint32_t             UtJpeg_Build_Header    ( jpeg_Data_t * const data, uint32_t sofMarker, uint32_t precision );
 static uint32_t             UtJpeg_Put_Segment     ( jpeg_Data_t * const data,
@@ -441,6 +443,17 @@ static cache_RequestState_t UtJpeg_CacheInvalidateStub( cache_CacheId_t cacheId,
 #define UT_JPEG_MARKER_SOS                  ( 0xDAu )
 #define UT_JPEG_MARKER_EOI                  ( 0xD9u )
 
+/** Last word of a test stream that ends with the EOI marker on a word boundary (bytes 00 00 FF D9) and the padded
+ *  last word of a stream one byte shorter (bytes 00 FF D9 + one zero byte of the module) */
+#define UT_JPEG_EOI_LAST_WORD               ( 0xD9FF0000u )
+#define UT_JPEG_EOI_PADDED_WORD             ( 0x00D9FF00u )
+
+/** Word that marks the input data register before a call that must not write it */
+#define UT_JPEG_DIR_MARK                    ( 0x5A5A5A5Au )
+
+/** Highest count of the calls of Jpeg_Task() or of the interrupt that move a test stream into the input FIFO */
+#define UT_JPEG_SERVE_CALLS                 ( 8u )
+
 /** Offset of the precision in the start of frame segment */
 #define UT_JPEG_SOF_PRECISION_OFFSET        ( 4u )
 
@@ -553,7 +566,7 @@ void setUp( void )
     TEST_ASSERT_EQUAL( REGMEM_REQUEST_OK, RegMem_Reset() );
 
 #if defined(JPEG)
-    utJpeg_Isr               = NULL;
+    utJpeg_Isr               = JPEG_NULL_PTR;
     utJpeg_NvicHandlerResult = NVIC_REQUEST_OK;
     utJpeg_InputCnt          = 0u;
     utJpeg_OutputCnt         = 0u;
@@ -633,14 +646,14 @@ void Ut_Jpeg_Get_DefaultConfig_ValidPointer_FillsDefaults( void )
 
 
 /**
- * \brief   Jpeg_Get_DefaultConfig() rejects a NULL pointer.
+ * \brief   Jpeg_Get_DefaultConfig() rejects a JPEG_NULL_PTR pointer.
  *
  * \par Expected results
  * - JPEG_REQUEST_ERROR.
  */
 void Ut_Jpeg_Get_DefaultConfig_NullPointer_ReturnsError( void )
 {
-    TEST_ASSERT_EQUAL( JPEG_REQUEST_ERROR, Jpeg_Get_DefaultConfig( NULL ) );
+    TEST_ASSERT_EQUAL( JPEG_REQUEST_ERROR, Jpeg_Get_DefaultConfig( JPEG_NULL_PTR ) );
 }
 
 
@@ -756,7 +769,7 @@ void Ut_Jpeg_Init_Isr_ConfiguresNvic( void )
 
     Nvic_Set_PeriphIrq_Prio_ExpectAndReturn( NVIC_PERIPH_IRQ_JPEG, UT_JPEG_IRQ_PRIO, NVIC_REQUEST_OK );
     TEST_ASSERT_EQUAL( JPEG_REQUEST_OK, Jpeg_Set_IrqPriority( UT_JPEG_IRQ_PRIO ) );
-    TEST_ASSERT_EQUAL( JPEG_REQUEST_ERROR, Jpeg_Get_IrqPriority( NULL ) );
+    TEST_ASSERT_EQUAL( JPEG_REQUEST_ERROR, Jpeg_Get_IrqPriority( JPEG_NULL_PTR ) );
 #else
     TEST_IGNORE_MESSAGE( UT_JPEG_NO_PERIPH_MSG );
 #endif /* JPEG */
@@ -816,15 +829,16 @@ void Ut_Jpeg_Init_Dma_InitializesGpdmaChannels( void )
  * \brief   Jpeg_Init() rejects an invalid configuration without any call or register access.
  *
  * \par Expected results
- * - JPEG_REQUEST_ERROR for a NULL pointer, an invalid transfer mode, header mode, flag of the tables and, in the DMA
- *   mode, an invalid controller, channel or priority and two equal channels. No Rcc call, JPEG_CR is not written.
+ * - JPEG_REQUEST_ERROR for a JPEG_NULL_PTR pointer, an invalid transfer mode, header mode, flag of the tables and, in
+ *   the DMA mode, an invalid controller, channel or priority and two equal channels. No Rcc call, JPEG_CR is not
+ *   written.
  */
 void Ut_Jpeg_Init_InvalidParams_ReturnsError( void )
 {
 #if defined(JPEG)
     jpeg_Config_t config = UtJpeg_Get_Config( JPEG_XFER_MODE_POLL );
 
-    TEST_ASSERT_EQUAL( JPEG_REQUEST_ERROR, Jpeg_Init( NULL ) );
+    TEST_ASSERT_EQUAL( JPEG_REQUEST_ERROR, Jpeg_Init( JPEG_NULL_PTR ) );
 
     config.XferMode = JPEG_XFER_MODE_CNT;
     TEST_ASSERT_EQUAL( JPEG_REQUEST_ERROR, Jpeg_Init( &config ) );
@@ -1006,8 +1020,8 @@ void Ut_Jpeg_Functions_NotInitialized_ReturnError( void )
 {
 #if defined(JPEG)
     jpeg_ImageConfig_t  image   = UtJpeg_Get_Image( JPEG_COLOR_GRAYSCALE, JPEG_SUBSAMPLING_444, UT_JPEG_QUALITY_MID );
-    jpeg_QuantTable_t   quant   = jpeg_StdQuantTable[ JPEG_STD_QUANT_LUM ];
-    jpeg_HuffmanTable_t huffman = jpeg_StdHuffmanTable[ JPEG_HUFFMAN_DC_0 ];
+    jpeg_QuantTable_t   quant   = *Jpeg_Tables_Get_StdQuant( JPEG_STD_QUANT_LUM );
+    jpeg_HuffmanTable_t huffman = *Jpeg_Tables_Get_StdHuffman( JPEG_HUFFMAN_DC_0 );
     jpeg_State_t        state;
     jpeg_ImageInfo_t    info;
     jpeg_Size_t         size;
@@ -1079,8 +1093,8 @@ void Ut_Jpeg_Get_RawSize_AllColorSpaces_ReturnsMcuBytes( void )
  * \brief   Jpeg_Get_RawSize() rejects an invalid image.
  *
  * \par Expected results
- * - JPEG_REQUEST_ERROR for NULL pointers, a zero width or height, an invalid color space, subsampling or quality,
- *   a subsampling other than 4:4:4 for the other color spaces than YCbCr and a size that does not fit 32 bits.
+ * - JPEG_REQUEST_ERROR for JPEG_NULL_PTR pointers, a zero width or height, an invalid color space, subsampling or
+ *   quality, a subsampling other than 4:4:4 for the other color spaces than YCbCr and a size that does not fit 32 bits.
  */
 void Ut_Jpeg_Get_RawSize_InvalidImage_ReturnsError( void )
 {
@@ -1090,8 +1104,8 @@ void Ut_Jpeg_Get_RawSize_InvalidImage_ReturnsError( void )
 
     UtJpeg_Init( JPEG_XFER_MODE_POLL );
 
-    TEST_ASSERT_EQUAL( JPEG_REQUEST_ERROR, Jpeg_Get_RawSize( NULL, &rawSize ) );
-    TEST_ASSERT_EQUAL( JPEG_REQUEST_ERROR, Jpeg_Get_RawSize( &image, NULL ) );
+    TEST_ASSERT_EQUAL( JPEG_REQUEST_ERROR, Jpeg_Get_RawSize( JPEG_NULL_PTR, &rawSize ) );
+    TEST_ASSERT_EQUAL( JPEG_REQUEST_ERROR, Jpeg_Get_RawSize( &image, JPEG_NULL_PTR ) );
 
     image.Width = 0u;
     TEST_ASSERT_EQUAL( JPEG_REQUEST_ERROR, Jpeg_Get_RawSize( &image, &rawSize ) );
@@ -1134,7 +1148,8 @@ void Ut_Jpeg_Get_RawSize_InvalidImage_ReturnsError( void )
  * \brief   Jpeg_Set_Quality() and Jpeg_Get_Quality() keep the quality factor of the module.
  *
  * \par Expected results
- * - 1 and 100 are accepted and read back, 0 and 101 are rejected and the value is kept, a NULL pointer is rejected.
+ * - 1 and 100 are accepted and read back, 0 and 101 are rejected and the value is kept, a JPEG_NULL_PTR pointer is
+ *   rejected.
  */
 void Ut_Jpeg_Set_Quality_ValidAndInvalid_StoresQuality( void )
 {
@@ -1155,7 +1170,7 @@ void Ut_Jpeg_Set_Quality_ValidAndInvalid_StoresQuality( void )
     TEST_ASSERT_EQUAL( JPEG_REQUEST_ERROR, Jpeg_Set_Quality( UT_JPEG_QUALITY_OVER ) );
     TEST_ASSERT_EQUAL( JPEG_REQUEST_OK, Jpeg_Get_Quality( &quality ) );
     TEST_ASSERT_EQUAL_UINT8( UT_JPEG_QUALITY_HIGH, quality );
-    TEST_ASSERT_EQUAL( JPEG_REQUEST_ERROR, Jpeg_Get_Quality( NULL ) );
+    TEST_ASSERT_EQUAL( JPEG_REQUEST_ERROR, Jpeg_Get_Quality( JPEG_NULL_PTR ) );
 #else
     TEST_IGNORE_MESSAGE( UT_JPEG_NO_PERIPH_MSG );
 #endif /* JPEG */
@@ -1166,22 +1181,22 @@ void Ut_Jpeg_Set_Quality_ValidAndInvalid_StoresQuality( void )
  * \brief   Jpeg_Set_QuantizationTable() rejects invalid requests.
  *
  * \par Expected results
- * - JPEG_REQUEST_ERROR for an invalid table, a NULL pointer, a zero coefficient and while a job runs.
+ * - JPEG_REQUEST_ERROR for an invalid table, a JPEG_NULL_PTR pointer, a zero coefficient and while a job runs.
  */
 void Ut_Jpeg_Set_QuantizationTable_Invalid_ReturnsError( void )
 {
 #if defined(JPEG)
-    jpeg_QuantTable_t table = jpeg_StdQuantTable[ JPEG_STD_QUANT_LUM ];
+    jpeg_QuantTable_t table = *Jpeg_Tables_Get_StdQuant( JPEG_STD_QUANT_LUM );
 
     UtJpeg_Init( JPEG_XFER_MODE_POLL );
 
     TEST_ASSERT_EQUAL( JPEG_REQUEST_ERROR, Jpeg_Set_QuantizationTable( JPEG_QUANT_TABLE_CNT, &table ) );
-    TEST_ASSERT_EQUAL( JPEG_REQUEST_ERROR, Jpeg_Set_QuantizationTable( JPEG_QUANT_TABLE_0, NULL ) );
+    TEST_ASSERT_EQUAL( JPEG_REQUEST_ERROR, Jpeg_Set_QuantizationTable( JPEG_QUANT_TABLE_0, JPEG_NULL_PTR ) );
 
     table.Values[ JPEG_QUANT_TABLE_SIZE - 1u ] = 0u;
     TEST_ASSERT_EQUAL( JPEG_REQUEST_ERROR, Jpeg_Set_QuantizationTable( JPEG_QUANT_TABLE_0, &table ) );
 
-    table = jpeg_StdQuantTable[ JPEG_STD_QUANT_LUM ];
+    table = *Jpeg_Tables_Get_StdQuant( JPEG_STD_QUANT_LUM );
     TEST_ASSERT_EQUAL( JPEG_REQUEST_OK, Jpeg_Set_QuantizationTable( JPEG_QUANT_TABLE_3, &table ) );
 
     UtJpeg_StartJob();
@@ -1236,18 +1251,18 @@ void Ut_Jpeg_Set_QuantizationTable_Custom_IsScaledAndWritten( void )
  * \brief   Jpeg_Set_HuffmanTable() rejects invalid tables.
  *
  * \par Expected results
- * - JPEG_REQUEST_ERROR for an invalid table, a NULL pointer, a table without symbols, a DC table with a symbol above
- *   11, an AC table with the size 11, a repeated symbol, more codes than the length allows and while a job runs.
+ * - JPEG_REQUEST_ERROR for an invalid table, a JPEG_NULL_PTR pointer, a table without symbols, a DC table with a symbol
+ *   above 11, an AC table with the size 11, a repeated symbol, more codes than the length allows and while a job runs.
  */
 void Ut_Jpeg_Set_HuffmanTable_Invalid_ReturnsError( void )
 {
 #if defined(JPEG)
-    jpeg_HuffmanTable_t table = jpeg_StdHuffmanTable[ JPEG_HUFFMAN_AC_0 ];
+    jpeg_HuffmanTable_t table = *Jpeg_Tables_Get_StdHuffman( JPEG_HUFFMAN_AC_0 );
 
     UtJpeg_Init( JPEG_XFER_MODE_POLL );
 
     TEST_ASSERT_EQUAL( JPEG_REQUEST_ERROR, Jpeg_Set_HuffmanTable( JPEG_HUFFMAN_CNT, &table ) );
-    TEST_ASSERT_EQUAL( JPEG_REQUEST_ERROR, Jpeg_Set_HuffmanTable( JPEG_HUFFMAN_AC_0, NULL ) );
+    TEST_ASSERT_EQUAL( JPEG_REQUEST_ERROR, Jpeg_Set_HuffmanTable( JPEG_HUFFMAN_AC_0, JPEG_NULL_PTR ) );
 
     for( uint32_t idx = 0u; JPEG_HUFFMAN_LENGTH_CNT > idx; idx++ )
     {
@@ -1255,25 +1270,25 @@ void Ut_Jpeg_Set_HuffmanTable_Invalid_ReturnsError( void )
     }
     TEST_ASSERT_EQUAL( JPEG_REQUEST_ERROR, Jpeg_Set_HuffmanTable( JPEG_HUFFMAN_AC_0, &table ) );
 
-    table = jpeg_StdHuffmanTable[ JPEG_HUFFMAN_DC_0 ];
+    table = *Jpeg_Tables_Get_StdHuffman( JPEG_HUFFMAN_DC_0 );
     table.Values[ 1u ] = UT_JPEG_SYMBOL_DC_BAD;
     TEST_ASSERT_EQUAL( JPEG_REQUEST_ERROR, Jpeg_Set_HuffmanTable( JPEG_HUFFMAN_DC_0, &table ) );
     table.Values[ 1u ] = UT_JPEG_SYMBOL_DC_MAX;
     TEST_ASSERT_EQUAL( JPEG_REQUEST_ERROR, Jpeg_Set_HuffmanTable( JPEG_HUFFMAN_DC_0, &table ) );
 
-    table = jpeg_StdHuffmanTable[ JPEG_HUFFMAN_AC_0 ];
+    table = *Jpeg_Tables_Get_StdHuffman( JPEG_HUFFMAN_AC_0 );
     table.Values[ 0u ] = UT_JPEG_SYMBOL_BAD_SIZE;
     TEST_ASSERT_EQUAL( JPEG_REQUEST_ERROR, Jpeg_Set_HuffmanTable( JPEG_HUFFMAN_AC_0, &table ) );
 
-    table = jpeg_StdHuffmanTable[ JPEG_HUFFMAN_AC_0 ];
+    table = *Jpeg_Tables_Get_StdHuffman( JPEG_HUFFMAN_AC_0 );
     table.Values[ 1u ] = table.Values[ 0u ];
     TEST_ASSERT_EQUAL( JPEG_REQUEST_ERROR, Jpeg_Set_HuffmanTable( JPEG_HUFFMAN_AC_0, &table ) );
 
-    table = jpeg_StdHuffmanTable[ JPEG_HUFFMAN_DC_0 ];
+    table = *Jpeg_Tables_Get_StdHuffman( JPEG_HUFFMAN_DC_0 );
     table.Bits[ 0u ] = UT_JPEG_BITS_TOO_MANY;
     TEST_ASSERT_EQUAL( JPEG_REQUEST_ERROR, Jpeg_Set_HuffmanTable( JPEG_HUFFMAN_DC_0, &table ) );
 
-    table = jpeg_StdHuffmanTable[ JPEG_HUFFMAN_DC_0 ];
+    table = *Jpeg_Tables_Get_StdHuffman( JPEG_HUFFMAN_DC_0 );
     TEST_ASSERT_EQUAL( JPEG_REQUEST_OK, Jpeg_Set_HuffmanTable( JPEG_HUFFMAN_DC_0, &table ) );
 
     UtJpeg_StartJob();
@@ -1511,32 +1526,32 @@ void Ut_Jpeg_Set_EncodeStart_SampleTables_WritesHuffmanAndDhtMemory( void )
  * \brief   Jpeg_Set_EncodeStart() rejects invalid requests without any register access.
  *
  * \par Expected results
- * - JPEG_REQUEST_ERROR for a NULL pointer, an invalid image, a running job, a codec that does not stop (the state
- *   stays idle), and, with the sample tables not loaded, for every image until the tables the color space needs are
- *   set (the YCbCr tables 1 are needed for YCbCr only).
+ * - JPEG_REQUEST_ERROR for a JPEG_NULL_PTR pointer, an invalid image, a running job, a codec that does not stop (the
+ *   state stays idle), and, with the sample tables not loaded, for every image until the tables the color space needs
+ *   are set (the YCbCr tables 1 are needed for YCbCr only).
  */
 void Ut_Jpeg_Set_EncodeStart_Invalid_ReturnsError( void )
 {
 #if defined(JPEG)
     jpeg_ImageConfig_t  image   = UtJpeg_Get_Image( JPEG_COLOR_GRAYSCALE, JPEG_SUBSAMPLING_444, UT_JPEG_QUALITY_MID );
     jpeg_Config_t       config  = UtJpeg_Get_Config( JPEG_XFER_MODE_POLL );
-    jpeg_QuantTable_t   quant   = jpeg_StdQuantTable[ JPEG_STD_QUANT_LUM ];
+    jpeg_QuantTable_t   quant   = *Jpeg_Tables_Get_StdQuant( JPEG_STD_QUANT_LUM );
     jpeg_State_t        state   = JPEG_STATE_CNT;
-    jpeg_HuffmanTable_t dcTable = jpeg_StdHuffmanTable[ JPEG_HUFFMAN_DC_0 ];
-    jpeg_HuffmanTable_t acTable = jpeg_StdHuffmanTable[ JPEG_HUFFMAN_AC_0 ];
+    jpeg_HuffmanTable_t dcTable = *Jpeg_Tables_Get_StdHuffman( JPEG_HUFFMAN_DC_0 );
+    jpeg_HuffmanTable_t acTable = *Jpeg_Tables_Get_StdHuffman( JPEG_HUFFMAN_AC_0 );
 
     config.StandardTables = JPEG_FUNCTION_INACTIVE;
     UtJpeg_Expect_Init( JPEG_XFER_MODE_POLL );
     TEST_ASSERT_EQUAL( JPEG_REQUEST_OK, Jpeg_Init( &config ) );
 
-    TEST_ASSERT_EQUAL( JPEG_REQUEST_ERROR, Jpeg_Set_EncodeStart( NULL ) );
+    TEST_ASSERT_EQUAL( JPEG_REQUEST_ERROR, Jpeg_Set_EncodeStart( JPEG_NULL_PTR ) );
     TEST_ASSERT_EQUAL( JPEG_REQUEST_ERROR, Jpeg_Set_EncodeStart( &image ) );
     TEST_ASSERT_EQUAL_UINT32( 0u, JPEG->CONFR1 );
 
     TEST_ASSERT_EQUAL( JPEG_REQUEST_OK, Jpeg_Set_QuantizationTable( JPEG_QUANT_TABLE_0, &quant ) );
     TEST_ASSERT_EQUAL( JPEG_REQUEST_ERROR, Jpeg_Set_EncodeStart( &image ) );
 
-    quant = jpeg_StdQuantTable[ JPEG_STD_QUANT_LUM ];
+    quant = *Jpeg_Tables_Get_StdQuant( JPEG_STD_QUANT_LUM );
     TEST_ASSERT_EQUAL( JPEG_REQUEST_OK, Jpeg_Set_HuffmanTable( JPEG_HUFFMAN_DC_0, &dcTable ) );
     TEST_ASSERT_EQUAL( JPEG_REQUEST_OK, Jpeg_Set_HuffmanTable( JPEG_HUFFMAN_AC_0, &acTable ) );
 
@@ -1587,7 +1602,7 @@ void Ut_Jpeg_Set_EncodeStart_Valid_ReportsStateAndImageInfo( void )
     TEST_ASSERT_EQUAL( JPEG_REQUEST_OK, Jpeg_Set_EncodeStart( &image ) );
     TEST_ASSERT_EQUAL( JPEG_REQUEST_OK, Jpeg_Get_State( &state ) );
     TEST_ASSERT_EQUAL( JPEG_STATE_ENCODING, state );
-    TEST_ASSERT_EQUAL( JPEG_REQUEST_ERROR, Jpeg_Get_ImageInfo( NULL ) );
+    TEST_ASSERT_EQUAL( JPEG_REQUEST_ERROR, Jpeg_Get_ImageInfo( JPEG_NULL_PTR ) );
     TEST_ASSERT_EQUAL( JPEG_REQUEST_OK, Jpeg_Get_ImageInfo( &info ) );
     TEST_ASSERT_EQUAL_UINT16( UT_JPEG_WIDTH_WIDE, info.Width );
     TEST_ASSERT_EQUAL_UINT16( UT_JPEG_HEIGHT, info.Height );
@@ -1599,7 +1614,7 @@ void Ut_Jpeg_Set_EncodeStart_Valid_ReportsStateAndImageInfo( void )
 
     TEST_ASSERT_EQUAL( JPEG_REQUEST_OK, Jpeg_Get_OutputLength( &length ) );
     TEST_ASSERT_EQUAL_UINT32( 0u, length );
-    TEST_ASSERT_EQUAL( JPEG_REQUEST_ERROR, Jpeg_Get_OutputLength( NULL ) );
+    TEST_ASSERT_EQUAL( JPEG_REQUEST_ERROR, Jpeg_Get_OutputLength( JPEG_NULL_PTR ) );
 #else
     TEST_IGNORE_MESSAGE( UT_JPEG_NO_PERIPH_MSG );
 #endif /* JPEG */
@@ -1745,7 +1760,7 @@ void Ut_Jpeg_Task_InputBufferLarge_MovesFifoSizePerCall( void )
  * \brief   Jpeg_Set_InputBuffer() rejects invalid requests.
  *
  * \par Expected results
- * - JPEG_REQUEST_ERROR when no job runs, for a NULL pointer, a zero size and while a buffer waits.
+ * - JPEG_REQUEST_ERROR when no job runs, for a JPEG_NULL_PTR pointer, a zero size and while a buffer waits.
  */
 void Ut_Jpeg_Set_InputBuffer_InvalidParams_ReturnsError( void )
 {
@@ -1754,7 +1769,7 @@ void Ut_Jpeg_Set_InputBuffer_InvalidParams_ReturnsError( void )
     TEST_ASSERT_EQUAL( JPEG_REQUEST_ERROR, Jpeg_Set_InputBuffer( utJpeg_InBuf, UT_JPEG_WORD ) );
 
     UtJpeg_StartJob();
-    TEST_ASSERT_EQUAL( JPEG_REQUEST_ERROR, Jpeg_Set_InputBuffer( NULL, UT_JPEG_WORD ) );
+    TEST_ASSERT_EQUAL( JPEG_REQUEST_ERROR, Jpeg_Set_InputBuffer( JPEG_NULL_PTR, UT_JPEG_WORD ) );
     TEST_ASSERT_EQUAL( JPEG_REQUEST_ERROR, Jpeg_Set_InputBuffer( utJpeg_InBuf, 0u ) );
     TEST_ASSERT_EQUAL( JPEG_REQUEST_OK, Jpeg_Set_InputBuffer( utJpeg_InBuf, UT_JPEG_WORD ) );
     TEST_ASSERT_EQUAL( JPEG_REQUEST_ERROR, Jpeg_Set_InputBuffer( utJpeg_InBuf, UT_JPEG_WORD ) );
@@ -1809,8 +1824,8 @@ void Ut_Jpeg_Task_OutputBuffer_StoresLittleEndianWords( void )
  * \brief   Jpeg_Set_OutputBuffer() rejects invalid requests.
  *
  * \par Expected results
- * - JPEG_REQUEST_ERROR when no job runs, for a NULL pointer, a size that is not a multiple of 4 bytes, a size below
- *   4 bytes and while a buffer waits.
+ * - JPEG_REQUEST_ERROR when no job runs, for a JPEG_NULL_PTR pointer, a size that is not a multiple of 4 bytes, a size
+ *   below 4 bytes and while a buffer waits.
  */
 void Ut_Jpeg_Set_OutputBuffer_InvalidParams_ReturnsError( void )
 {
@@ -1819,7 +1834,7 @@ void Ut_Jpeg_Set_OutputBuffer_InvalidParams_ReturnsError( void )
     TEST_ASSERT_EQUAL( JPEG_REQUEST_ERROR, Jpeg_Set_OutputBuffer( utJpeg_OutBuf, UT_JPEG_WORD ) );
 
     UtJpeg_StartJob();
-    TEST_ASSERT_EQUAL( JPEG_REQUEST_ERROR, Jpeg_Set_OutputBuffer( NULL, UT_JPEG_WORD ) );
+    TEST_ASSERT_EQUAL( JPEG_REQUEST_ERROR, Jpeg_Set_OutputBuffer( JPEG_NULL_PTR, UT_JPEG_WORD ) );
     TEST_ASSERT_EQUAL( JPEG_REQUEST_ERROR, Jpeg_Set_OutputBuffer( utJpeg_OutBuf, 0u ) );
     TEST_ASSERT_EQUAL( JPEG_REQUEST_ERROR, Jpeg_Set_OutputBuffer( utJpeg_OutBuf, UT_JPEG_BUF_TAIL ) );
     TEST_ASSERT_EQUAL( JPEG_REQUEST_ERROR, Jpeg_Set_OutputBuffer( utJpeg_OutBuf, UT_JPEG_BUF_UNALIGNED ) );
@@ -2518,6 +2533,121 @@ void Ut_Jpeg_Task_DecodeEnd_ReportsOutputAndEnd( void )
 #endif /* JPEG */
 }
 
+
+/**
+ * \brief   A decoder stream that ends with the EOI marker on a word boundary gets one zero word behind it (the codec
+ *          ends the decoding only when data follow the marker, AB#2425).
+ *
+ * \par Expected results
+ * - Before the header is parsed the last word written to JPEG_DIR is the word with the marker (no zero word yet).
+ * - With the parsed header the next Jpeg_Task() writes the zero word to JPEG_DIR, once; no error.
+ */
+void Ut_Jpeg_Task_InputEndsWithEoi_WritesZeroWordAfterHeader( void )
+{
+#if defined(JPEG)
+    const jpeg_Size_t size = UtJpeg_Build_EoiStream( utJpeg_InBuf, UT_JPEG_HEADER_SIZE );
+
+    UtJpeg_StartDecode( JPEG_XFER_MODE_POLL );
+    TEST_ASSERT_EQUAL( JPEG_REQUEST_OK, Jpeg_Set_InputBuffer( utJpeg_InBuf, size ) );
+    UtJpeg_Serve_Input( JPEG_XFER_MODE_POLL );
+    TEST_ASSERT_EQUAL_HEX32( UT_JPEG_EOI_LAST_WORD, JPEG->DIR );
+
+    UtJpeg_Preset_Header( UT_JPEG_NF_GRAY, UT_JPEG_FACTOR_ONE, UT_JPEG_FACTOR_ONE );
+    JPEG->SR |= JPEG_SR_IFNFF;
+    Jpeg_Task();
+    TEST_ASSERT_EQUAL_UINT32( 1u, utJpeg_HeaderCnt );
+    TEST_ASSERT_EQUAL_HEX32( 0u, JPEG->DIR );
+
+    JPEG->DIR = UT_JPEG_DIR_MARK;
+    Jpeg_Task();
+    TEST_ASSERT_EQUAL_HEX32( UT_JPEG_DIR_MARK, JPEG->DIR );
+    TEST_ASSERT_EQUAL_UINT32( 0u, utJpeg_ErrorCnt );
+#else
+    TEST_IGNORE_MESSAGE( UT_JPEG_NO_PERIPH_MSG );
+#endif /* JPEG */
+}
+
+
+/**
+ * \brief   No zero word is written behind a stream whose last word is padded by the module or when the stream goes on.
+ *
+ * \par Expected results
+ * - A stream one byte shorter (the EOI marker ends inside the padded last word): after the parsed header JPEG_DIR
+ *   keeps the padded word.
+ * - A stream that ends with the marker on a word boundary followed by a new input buffer before the header is parsed:
+ *   after the parsed header JPEG_DIR keeps the last word of the new buffer.
+ */
+void Ut_Jpeg_Task_InputNotEndingWithEoiWord_WritesNoZeroWord( void )
+{
+#if defined(JPEG)
+    const jpeg_Data_t nextData[ UT_JPEG_WORD ] = { UT_JPEG_IN_BYTE0, UT_JPEG_IN_BYTE1, UT_JPEG_IN_BYTE2,
+                                                   UT_JPEG_IN_BYTE3 };
+    jpeg_Size_t       size = UtJpeg_Build_EoiStream( utJpeg_InBuf, UT_JPEG_HEADER_SIZE - 1u );
+
+    UtJpeg_StartDecode( JPEG_XFER_MODE_POLL );
+    TEST_ASSERT_EQUAL( JPEG_REQUEST_OK, Jpeg_Set_InputBuffer( utJpeg_InBuf, size ) );
+    UtJpeg_Serve_Input( JPEG_XFER_MODE_POLL );
+    UtJpeg_Preset_Header( UT_JPEG_NF_GRAY, UT_JPEG_FACTOR_ONE, UT_JPEG_FACTOR_ONE );
+    JPEG->SR |= JPEG_SR_IFNFF;
+    Jpeg_Task();
+    TEST_ASSERT_EQUAL_HEX32( UT_JPEG_EOI_PADDED_WORD, JPEG->DIR );
+    TEST_ASSERT_EQUAL( JPEG_REQUEST_OK, Jpeg_Set_Abort() );
+
+    size            = UtJpeg_Build_EoiStream( utJpeg_InBuf, UT_JPEG_HEADER_SIZE );
+    utJpeg_InputCnt = 0u;
+    JPEG->SR        = 0u;
+    TEST_ASSERT_EQUAL( JPEG_REQUEST_OK, Jpeg_Set_DecodeStart() );
+    TEST_ASSERT_EQUAL( JPEG_REQUEST_OK, Jpeg_Set_InputBuffer( utJpeg_InBuf, size ) );
+    UtJpeg_Serve_Input( JPEG_XFER_MODE_POLL );
+    TEST_ASSERT_EQUAL( JPEG_REQUEST_OK, Jpeg_Set_InputBuffer( nextData, UT_JPEG_WORD ) );
+    Jpeg_Task();
+    TEST_ASSERT_EQUAL_HEX32( UT_JPEG_IN_WORD, JPEG->DIR );
+    UtJpeg_Preset_Header( UT_JPEG_NF_GRAY, UT_JPEG_FACTOR_ONE, UT_JPEG_FACTOR_ONE );
+    JPEG->SR |= JPEG_SR_IFNFF;
+    Jpeg_Task();
+    TEST_ASSERT_EQUAL_HEX32( UT_JPEG_IN_WORD, JPEG->DIR );
+    TEST_ASSERT_EQUAL_UINT32( 0u, utJpeg_ErrorCnt );
+#else
+    TEST_IGNORE_MESSAGE( UT_JPEG_NO_PERIPH_MSG );
+#endif /* JPEG */
+}
+
+
+/**
+ * \brief   In the interrupt mode the zero word behind the EOI marker is written by the interrupt of the not full input
+ *          FIFO, which is enabled only while the word is due and the header is parsed.
+ *
+ * \par Expected results
+ * - The stream is consumed before the header: the not full interrupt is disabled, JPEG_DIR holds the marker word.
+ * - The header is parsed while the input FIFO is full: the not full interrupt is enabled, no word is written yet.
+ * - The input FIFO has room: the interrupt writes the zero word and disables the not full interrupt.
+ */
+void Ut_Jpeg_Isr_InputEndsWithEoi_WritesZeroWordByInterrupt( void )
+{
+#if defined(JPEG)
+    const jpeg_Size_t size = UtJpeg_Build_EoiStream( utJpeg_InBuf, UT_JPEG_HEADER_SIZE );
+
+    UtJpeg_StartDecode( JPEG_XFER_MODE_ISR );
+    TEST_ASSERT_EQUAL( JPEG_REQUEST_OK, Jpeg_Set_InputBuffer( utJpeg_InBuf, size ) );
+    UtJpeg_Serve_Input( JPEG_XFER_MODE_ISR );
+    TEST_ASSERT_EQUAL_HEX32( 0u, JPEG->CR & JPEG_CR_IFNFIE );
+    TEST_ASSERT_EQUAL_HEX32( UT_JPEG_EOI_LAST_WORD, JPEG->DIR );
+
+    UtJpeg_Preset_Header( UT_JPEG_NF_GRAY, UT_JPEG_FACTOR_ONE, UT_JPEG_FACTOR_ONE );
+    utJpeg_Isr();
+    TEST_ASSERT_EQUAL_UINT32( 1u, utJpeg_HeaderCnt );
+    TEST_ASSERT_EQUAL_HEX32( JPEG_CR_IFNFIE, JPEG->CR & JPEG_CR_IFNFIE );
+    TEST_ASSERT_EQUAL_HEX32( UT_JPEG_EOI_LAST_WORD, JPEG->DIR );
+
+    JPEG->SR = JPEG_SR_IFNFF;
+    utJpeg_Isr();
+    TEST_ASSERT_EQUAL_HEX32( 0u, JPEG->DIR );
+    TEST_ASSERT_EQUAL_HEX32( 0u, JPEG->CR & JPEG_CR_IFNFIE );
+#else
+    TEST_IGNORE_MESSAGE( UT_JPEG_NO_PERIPH_MSG );
+#endif /* JPEG */
+}
+
 /* ================================= DMA MODE =============================== */
 
 /**
@@ -2840,6 +2970,46 @@ void Ut_Jpeg_Dma_DataCacheEnabled_MaintainsCache( void )
 #endif /* JPEG */
 }
 
+
+/**
+ * \brief   In the DMA mode the zero word behind the EOI marker is written by the JPEG interrupt after the input channel
+ *          moved a stream that ends with the marker on a word boundary.
+ *
+ * \par Expected results
+ * - The transfer complete of the input channel before the header: the input needed callback, the not full interrupt
+ *   stays disabled.
+ * - The header is parsed while the input FIFO is full: the not full interrupt is enabled, no word is written yet.
+ * - The input FIFO has room: the interrupt writes the zero word to JPEG_DIR and disables the not full interrupt.
+ */
+void Ut_Jpeg_Dma_InputEndsWithEoi_WritesZeroWordByInterrupt( void )
+{
+#if defined(JPEG)
+    jpeg_Data_t * const input = UtJpeg_Get_DmaInput();
+    const jpeg_Size_t   size  = UtJpeg_Build_EoiStream( input, UT_JPEG_HEADER_SIZE );
+
+    UtJpeg_StartDecode( JPEG_XFER_MODE_DMA );
+    TEST_ASSERT_EQUAL( JPEG_REQUEST_OK, Jpeg_Set_InputBuffer( input, size ) );
+    JPEG->DIR = UT_JPEG_DIR_MARK;
+
+    utJpeg_DmaInitConfig[ 0u ].TransferCompleteIsr();
+    TEST_ASSERT_EQUAL_UINT32( 1u, utJpeg_InputCnt );
+    TEST_ASSERT_EQUAL_HEX32( 0u, JPEG->CR & JPEG_CR_IFNFIE );
+
+    UtJpeg_Preset_Header( UT_JPEG_NF_GRAY, UT_JPEG_FACTOR_ONE, UT_JPEG_FACTOR_ONE );
+    utJpeg_Isr();
+    TEST_ASSERT_EQUAL_UINT32( 1u, utJpeg_HeaderCnt );
+    TEST_ASSERT_EQUAL_HEX32( JPEG_CR_IFNFIE, JPEG->CR & JPEG_CR_IFNFIE );
+    TEST_ASSERT_EQUAL_HEX32( UT_JPEG_DIR_MARK, JPEG->DIR );
+
+    JPEG->SR = JPEG_SR_IFNFF;
+    utJpeg_Isr();
+    TEST_ASSERT_EQUAL_HEX32( 0u, JPEG->DIR );
+    TEST_ASSERT_EQUAL_HEX32( 0u, JPEG->CR & JPEG_CR_IFNFIE );
+#else
+    TEST_IGNORE_MESSAGE( UT_JPEG_NO_PERIPH_MSG );
+#endif /* JPEG */
+}
+
 /* ============================ HELPER FUNCTIONS ============================ */
 
 #if defined(JPEG)
@@ -3047,6 +3217,53 @@ static void UtJpeg_StartDecode( jpeg_XferMode_t xferMode )
     UtJpeg_Init( xferMode );
 
     TEST_ASSERT_EQUAL( JPEG_REQUEST_OK, Jpeg_Set_DecodeStart() );
+}
+
+
+/**
+ * \brief Builds a test stream that the decoder accepts and that ends with the EOI marker: the test header, zeros and
+ *        the bytes FF D9 at the end.
+ *
+ * \param data [out]: Buffer of at least \ref UT_JPEG_HEADER_SIZE bytes.
+ * \param size [in]:  Size of the stream, at most \ref UT_JPEG_HEADER_SIZE (\ref UT_JPEG_HEADER_SIZE: the marker ends
+ *                    on a word boundary, one byte less: the module pads the last word).
+ *
+ * \return The size of the stream.
+ */
+static jpeg_Size_t UtJpeg_Build_EoiStream( jpeg_Data_t * const data, jpeg_Size_t size )
+{
+    ( void )UtJpeg_Build_Header( data, UT_JPEG_SOF0, UT_JPEG_PRECISION_8 );
+
+    data[ size - UT_JPEG_MARKER_SIZE ] = UT_JPEG_MARKER_PREFIX;
+    data[ size - 1u ]                  = UT_JPEG_MARKER_EOI;
+
+    return ( size );
+}
+
+
+/**
+ * \brief Serves the input FIFO (poll mode: Jpeg_Task(), interrupt mode: the JPEG interrupt) with JPEG_SR.IFNFF set
+ *        until the input buffer is consumed (the input needed callback was called).
+ *
+ * \param xferMode [in]: Data transfer mode (poll or interrupt).
+ */
+static void UtJpeg_Serve_Input( jpeg_XferMode_t xferMode )
+{
+    for( uint32_t callIdx = 0u; UT_JPEG_SERVE_CALLS > callIdx; callIdx++ )
+    {
+        JPEG->SR |= JPEG_SR_IFNFF;
+
+        if( JPEG_XFER_MODE_POLL == xferMode )
+        {
+            Jpeg_Task();
+        }
+        else
+        {
+            utJpeg_Isr();
+        }
+    }
+
+    TEST_ASSERT_EQUAL_UINT32( 1u, utJpeg_InputCnt );
 }
 
 

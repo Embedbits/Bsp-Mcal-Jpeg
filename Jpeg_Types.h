@@ -310,19 +310,19 @@ typedef void ( jpeg_ErrorCallback_t )( jpeg_Error_t errorMask );
 /** \brief Type used to store Jpeg module configuration (see \ref Jpeg_Init) */
 typedef struct
 {
-    jpeg_XferMode_t                  XferMode;                /**< Data transfer mode (poll / interrupt / DMA)       */
-    gpdma_PeriphId_t                 DmaPeriphId;             /**< Gpdma controller (DMA mode only)                  */
-    gpdma_ChannelId_t                DmaInputChannelId;       /**< Gpdma channel of the input stream (DMA mode only) */
-    gpdma_ChannelId_t                DmaOutputChannelId;      /**< Gpdma channel of the output stream (DMA mode only) */
-    gpdma_Priority_t                 DmaPriority;             /**< Priority of both Gpdma channels (DMA mode only)   */
-    jpeg_FunctionState_t             StandardTables;          /**< Load the standard quantization and Huffman tables */
-    jpeg_HeaderMode_t                HeaderMode;              /**< Header generation of the encoder                  */
-    jpeg_IrqPrio_t                   IrqPriority;             /**< JPEG interrupt priority (interrupt and DMA mode)  */
-    jpeg_HeaderParsedCallback_t *    HeaderParsedCallback;    /**< Header of the decoder parsed, NULL disables       */
-    jpeg_InputNeededCallback_t *     InputNeededCallback;     /**< Input buffer consumed, NULL disables              */
-    jpeg_OutputReadyCallback_t *     OutputReadyCallback;     /**< Output buffer with data, NULL disables            */
-    jpeg_EndOfConversionCallback_t * EndOfConversionCallback; /**< End of the job, NULL disables                     */
-    jpeg_ErrorCallback_t *           ErrorCallback;           /**< Error of the job, NULL disables                   */
+    jpeg_XferMode_t                  XferMode;                /**< Data transfer mode (poll / interrupt / DMA)          */
+    gpdma_PeriphId_t                 DmaPeriphId;             /**< Gpdma controller (DMA mode only)                     */
+    gpdma_ChannelId_t                DmaInputChannelId;       /**< Gpdma channel of the input stream (DMA mode only)    */
+    gpdma_ChannelId_t                DmaOutputChannelId;      /**< Gpdma channel of the output stream (DMA mode only)   */
+    gpdma_Priority_t                 DmaPriority;             /**< Priority of both Gpdma channels (DMA mode only)      */
+    jpeg_FunctionState_t             StandardTables;          /**< Load the standard quantization and Huffman tables    */
+    jpeg_HeaderMode_t                HeaderMode;              /**< Header generation of the encoder                     */
+    jpeg_IrqPrio_t                   IrqPriority;             /**< JPEG interrupt priority (interrupt and DMA mode)     */
+    jpeg_HeaderParsedCallback_t *    HeaderParsedCallback;    /**< Header of the decoder parsed, JPEG_NULL_PTR disables */
+    jpeg_InputNeededCallback_t *     InputNeededCallback;     /**< Input buffer consumed, JPEG_NULL_PTR disables        */
+    jpeg_OutputReadyCallback_t *     OutputReadyCallback;     /**< Output buffer with data, JPEG_NULL_PTR disables      */
+    jpeg_EndOfConversionCallback_t * EndOfConversionCallback; /**< End of the job, JPEG_NULL_PTR disables               */
+    jpeg_ErrorCallback_t *           ErrorCallback;           /**< Error of the job, JPEG_NULL_PTR disables             */
 }   jpeg_Config_t;
 
 /* ========================== EXPORTED VARIABLES ============================ */

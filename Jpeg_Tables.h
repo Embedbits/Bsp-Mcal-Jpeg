@@ -33,16 +33,11 @@ typedef enum
 
 /* ========================= EXPORTED VARIABLES ============================= */
 
-/** Zigzag order of the coefficients of an 8 x 8 block: the natural index of the coefficient at the zigzag position */
-extern const jpeg_Data_t jpeg_ZigzagOrder[ JPEG_QUANT_TABLE_SIZE ];
-
-/** Sample quantization tables of the specification (luminance, chrominance) */
-extern const jpeg_QuantTable_t jpeg_StdQuantTable[ JPEG_STD_QUANT_CNT ];
-
-/** Sample Huffman tables of the specification, indexed by \ref jpeg_HuffmanId_t */
-extern const jpeg_HuffmanTable_t jpeg_StdHuffmanTable[ JPEG_HUFFMAN_CNT ];
-
 /* ======================== EXPORTED FUNCTIONS ============================== */
+
+jpeg_Data_t                 Jpeg_Tables_Get_ZigzagOrder  ( uint32_t zigzagIdx );
+const jpeg_QuantTable_t *   Jpeg_Tables_Get_StdQuant     ( jpeg_StdQuant_t tableId );
+const jpeg_HuffmanTable_t * Jpeg_Tables_Get_StdHuffman   ( jpeg_HuffmanId_t tableId );
 
 #ifdef __cplusplus
 }

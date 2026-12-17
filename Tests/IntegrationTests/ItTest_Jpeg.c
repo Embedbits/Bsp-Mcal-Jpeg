@@ -23,7 +23,8 @@
  * \note The buffers of the tests are in the RAM of the program and aligned to 16 bytes, so the data cache maintenance
  *       of the DMA mode (the Cache module, not initialized by the tests) is not needed.
  * \note The throughput of the codec in pixels per second is not measured (the module has no time base).
- * \note Compiled for the target but not run on hardware, see the module report.
+ * \note Compiled for the target but not run on STM32H5 hardware (no board with JPEG), see the module report. The same
+ *       test set passes on NUCLEO-H7A3ZI-Q and NUCLEO-H755ZI-Q (STM32H7 port, the same codec).
  */
 
 /* ============================= INCLUDES =================================== */
@@ -737,7 +738,10 @@ static jpeg_RequestState_t ItJpeg_Encode( jpeg_XferMode_t xferMode,
 /**
  * \brief Decodes the stream buffer into the decoded buffer and waits for the end of the job.
  *
- * The codec is released and initialized again, the results of the encoder job are kept in the stream buffer.
+ * The codec is released and initialized again, the results of the encoder job are kept in the stream buffer. The
+ * stream is given with its exact length: when it ends with the EOI marker on a word boundary (the encoder output is
+ * a whole number of words), the module writes the zero word behind it that the codec needs to end the decoding (see
+ * the module README, AB#2425).
  *
  * \param xferMode   [in]: Data transfer mode.
  * \param streamSize [in]: Size of the stream in bytes.
@@ -884,7 +888,10 @@ static void ItJpeg_Run_RoundTrip( jpeg_XferMode_t xferMode,
     jpeg_Size_t rawSize = 0u;
     jpeg_Size_t length  = 0u;
 
+    /* Jpeg_Get_RawSize() needs the initialized module, the encoder initializes it again */
+    TEST_ASSERT_EQUAL( JPEG_REQUEST_OK, ItJpeg_Init( xferMode ) );
     TEST_ASSERT_EQUAL( JPEG_REQUEST_OK, Jpeg_Get_RawSize( image, &rawSize ) );
+    TEST_ASSERT_EQUAL( JPEG_REQUEST_OK, Jpeg_Deinit() );
 
     if( JPEG_COLOR_GRAYSCALE == image->ColorSpace )
     {

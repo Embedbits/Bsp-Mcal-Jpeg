@@ -132,21 +132,23 @@
 
 /* ========================== EXPORTED VARIABLES ============================ */
 
+/* =========================== LOCAL VARIABLES ============================== */
+
 /** \brief Zigzag order of the coefficients of an 8 x 8 block */
-const jpeg_Data_t jpeg_ZigzagOrder[ JPEG_QUANT_TABLE_SIZE ] =
+static const jpeg_Data_t jpeg_ZigzagOrder[ JPEG_QUANT_TABLE_SIZE ] =
 {
     JPEG_ZIGZAG_ORDER_LIST
 };
 
 /** \brief Sample quantization tables: the luminance and the chrominance */
-const jpeg_QuantTable_t jpeg_StdQuantTable[ JPEG_STD_QUANT_CNT ] =
+static const jpeg_QuantTable_t jpeg_StdQuantTable[ JPEG_STD_QUANT_CNT ] =
 {
     [JPEG_STD_QUANT_LUM]   = { .Values = { JPEG_STD_QUANT_LUMINANCE   } },
     [JPEG_STD_QUANT_CHROM] = { .Values = { JPEG_STD_QUANT_CHROMINANCE } },
 };
 
 /** \brief Sample Huffman tables, indexed by \ref jpeg_HuffmanId_t */
-const jpeg_HuffmanTable_t jpeg_StdHuffmanTable[ JPEG_HUFFMAN_CNT ] =
+static const jpeg_HuffmanTable_t jpeg_StdHuffmanTable[ JPEG_HUFFMAN_CNT ] =
 {
     [JPEG_HUFFMAN_DC_0] = { .Bits = { JPEG_STD_DC_LUM_BITS   }, .Values = { JPEG_STD_DC_LUM_VALUES   } },
     [JPEG_HUFFMAN_DC_1] = { .Bits = { JPEG_STD_DC_CHROM_BITS }, .Values = { JPEG_STD_DC_CHROM_VALUES } },
@@ -154,6 +156,42 @@ const jpeg_HuffmanTable_t jpeg_StdHuffmanTable[ JPEG_HUFFMAN_CNT ] =
     [JPEG_HUFFMAN_AC_1] = { .Bits = { JPEG_STD_AC_CHROM_BITS }, .Values = { JPEG_STD_AC_CHROM_VALUES } },
 };
 
-/* =========================== LOCAL VARIABLES ============================== */
-
 /* ========================= EXPORTED FUNCTIONS ============================= */
+
+/**
+ * \brief Returns the natural index of the coefficient of an 8 x 8 block at a zigzag position
+ *
+ * \param zigzagIdx [in]: Zigzag position (0 .. \ref JPEG_QUANT_TABLE_SIZE - 1)
+ *
+ * \return Natural index of the coefficient
+ */
+jpeg_Data_t Jpeg_Tables_Get_ZigzagOrder( uint32_t zigzagIdx )
+{
+    return ( jpeg_ZigzagOrder[ zigzagIdx ] );
+}
+
+
+/**
+ * \brief Returns a sample quantization table of the specification
+ *
+ * \param tableId [in]: Table identification, value from \ref jpeg_StdQuant_t
+ *
+ * \return Pointer to the constant table
+ */
+const jpeg_QuantTable_t * Jpeg_Tables_Get_StdQuant( jpeg_StdQuant_t tableId )
+{
+    return ( &jpeg_StdQuantTable[ tableId ] );
+}
+
+
+/**
+ * \brief Returns a sample Huffman table of the specification
+ *
+ * \param tableId [in]: Table identification, value from \ref jpeg_HuffmanId_t
+ *
+ * \return Pointer to the constant table
+ */
+const jpeg_HuffmanTable_t * Jpeg_Tables_Get_StdHuffman( jpeg_HuffmanId_t tableId )
+{
+    return ( &jpeg_StdHuffmanTable[ tableId ] );
+}
